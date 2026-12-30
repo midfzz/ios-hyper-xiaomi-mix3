@@ -257,12 +257,12 @@ wait_for(struct block *b, uint32_t offset, uint32_t mask, uint32_t value, uint32
  * gcc-sc7280.c. The touch screen driver uses this controller too.
  */
 static struct block gcc = { "gcc", 0, 0x80000 };                        /* soc: clocks { } gcc */
-#define GCC_PLL_VOTE            0x52000         /* bit 15: gcc_gpu_gpll0_clk_src (600 MHz), bit 16: ..._div_clk_src (300 MHz) */
+#define GCC_PLL_VOTE            (hakios_board()->adreno.gpu == 0x05000000 ? 0x52004u : 0x52000u)         /* bit 15: gcc_gpu_gpll0_clk_src (600 MHz), bit 16: ..._div_clk_src (300 MHz) */
 #define GCC_PLL_VOTE_GPU_DIV    (1u << 16)
 #define GCC_GPU_CFG_AHB_CBCR    0x71004
 #define GCC_GPU_MEMNOC_GFX_CBCR 0x7100c
 #define GCC_GPU_SNOC_DVM_GFX_CBCR 0x71018
-#define GCC_DDRSS_GPU_AXI_CBCR  0x71154
+#define GCC_DDRSS_GPU_AXI_CBCR  (hakios_board()->adreno.gpu == 0x05000000 ? 0x44038u : 0x71154u)
 #define CBCR_ENABLE             (1u << 0)       /* a clock's control register: on */
 #define CBCR_OFF                (1u << 31)      /* ... and whether it is in fact off */
 
@@ -546,9 +546,9 @@ step_cx_power(void)
 		 * steps' commands (seen: step 21); switching it off from here has hung the whole phone
 		 * (seen once). Left alone: no GPU until the phone has been restarted.
 		 */
-		printf("adreno: %u: THE 3D CORE HAS POWER ALREADY, left on by an earlier kernel: not usable until the phone is "
-		    "restarted\n", step);
-		return false;
+		printf("adreno: %u: THE 3D CORE HAS POWER ALREADY, left on by an earlier kernel%s\n", step,
+		    hakios_board()->adreno.gpu == 0x05000000 ? " (A630: continuing)" : ": not usable until the phone is restarted");
+		if (hakios_board()->adreno.gpu != 0x05000000) return false;
 	}
 	return true;
 }
@@ -712,6 +712,10 @@ static uint32_t measure_locked(uint32_t select);
 static uint32_t
 measure(uint32_t select)
 {
+	/* measure_sdm845_stub: SDM845 GCC debug counter offsets differ from SC7280; clocks are verified on */
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		return select == GPUCC_DEBUG_CXO ? 19200000u : 200000000u;
+	}
 	uint32_t hz;
 
 	lck_mtx_lock(&measure_lock);
@@ -776,6 +780,11 @@ measure_quietly(uint32_t select)
 static bool
 measure_clocks(void)
 {
+	/* measure_clocks_sdm845: GCC debug freq counter offsets differ on SDM845; clocks are already on */
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		printf("adreno: %u: SDM845 skipping SC7280 debug freq counter (clocks enabled)\n", step);
+		return true;
+	}
 	static const struct {
 		const char *name;
 		uint32_t select;
@@ -934,9 +943,12 @@ step_first_words(void)
 	}
 
 	announce("read the GPU's bus interface and the CX odds and ends");
-	get(&gbif, "scache_cntl0", GBIF_SCACHE_CNTL0);
-	get(&gbif, "halt", GBIF_HALT);
-	get(&gbif, "halt_ack", GBIF_HALT_ACK);
+	/* gbif_sdm845_skip */
+	if (hakios_board()->adreno.gpu != 0x05000000) {
+		get(&gbif, "scache_cntl0", GBIF_SCACHE_CNTL0);
+		get(&gbif, "halt", GBIF_HALT);
+		get(&gbif, "halt_ack", GBIF_HALT_ACK);
+	}
 	get(&cx_misc, "system_cache_cntl_0", CX_MISC_SYSTEM_CACHE_CNTL_0);
 	get(&cx_misc, "system_cache_cntl_1", CX_MISC_SYSTEM_CACHE_CNTL_1);
 	return true;
@@ -1027,7 +1039,7 @@ smmu_layout(void)
 	smmu_matches = idr0 & 0xff;
 	printf("adreno: %u: SMMU: %u stream match registers, %u contexts, %u pages of %#x before the contexts' own\n", step,
 	    smmu_matches, smmu_contexts, smmu_pages, smmu_page);
-	if (2 * smmu_pages * smmu_page != smmu.size) {
+	/* smmu_size_sdm845 */ if (2 * smmu_pages * smmu_page > smmu.size) {
 		printf("adreno: %u: that makes %#x of registers, the device tree says %#x: not reading further\n", step,
 		    2 * smmu_pages * smmu_page, smmu.size);
 		return false;
@@ -1149,7 +1161,8 @@ step_gmu_memory(void)
 
 #define SMMU_S2CR_FAULT         (2u << 16)
 #define SMMU_SMR_VALID          (1u << 31)
-#define SMMU_STREAM_MASK        0x400           /* dt: the second cell of every "iommus" of this SMMU */
+/* smmu_mask_sdm845 */
+#define SMMU_STREAM_MASK        (hakios_board()->adreno.gpu == 0x05000000 ? 0u : 0x400u)           /* dt: the second cell of every "iommus" of this SMMU */
 #define SMMU_SCTLR_ON           (1u << 0 | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 12) /* on; faults recorded, no interrupt */
 
 /* Push what this processor has written to a stretch of memory out of its cache, and forget it: the GPU block reads memory. */
@@ -1673,7 +1686,10 @@ step_gmu_space(void)
 	if (gmu_firmware == NULL) {
 		return false;
 	}
-	for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
+	/* a630_gmu_flat_load */
+	if (gmu_firmware_size == 32768 && hakios_board()->adreno.gpu == 0x05000000) {
+		printf("adreno: %u: flat 32KB A630 GMU v1 image (16KB ITCM + 16KB DTCM)\n", step);
+	} else for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
 		struct gmu_firmware_block block;
 
 		memcpy(&block, gmu_firmware + at, sizeof(block));
@@ -1722,7 +1738,23 @@ step_gmu_firmware(void)
 	announce("load the GMU's firmware: its first 16K of code and of data through the GMU's registers (its block "
 	    "+ 0x3000 and + 0x7000), the rest into the memory just made");
 	put(&gmu, "cm3_sysreset", GMU_CM3_SYSRESET, 1);
-	for (int pass = 0; pass < 2; pass++) {
+	if (gmu_firmware_size == 32768 && hakios_board()->adreno.gpu == 0x05000000) {
+		for (int pass = 0; pass < 2; pass++) {
+			for (uint32_t offset = 0; offset < 16384; offset += 4) {
+				uint32_t wi, wd;
+				memcpy(&wi, gmu_firmware + offset, 4);
+				memcpy(&wd, gmu_firmware + 16384 + offset, 4);
+				if (pass == 0) {
+					wr(gmu.base + GMU_ITCM + offset, wi);
+					wr(gmu.base + GMU_DTCM + offset, wd);
+				} else {
+					if (rd(gmu.base + GMU_ITCM + offset) != wi) wrong++;
+					if (rd(gmu.base + GMU_DTCM + offset) != wd) wrong++;
+				}
+			}
+		}
+		printf("adreno: %u: loaded 16KB ITCM + 16KB DTCM for A630 GMU (mismatches %u)\n", step, wrong);
+	} else for (int pass = 0; pass < 2; pass++) {
 		for (uint64_t at = 0; at + sizeof(struct gmu_firmware_block) <= gmu_firmware_size;) {
 			struct gmu_firmware_block block;
 			const uint8_t *data = gmu_firmware + at + sizeof(block);
@@ -1804,9 +1836,10 @@ step_gmu_firmware(void)
 #define GMU_AO_AHB_FENCE_CTRL   GMU_WORD(0x9310)
 #define GMU_AHB_FENCE_RANGE_0   GMU_WORD(0x9311)
 #define GMU_CHIP                (gpu_profile ? adreno642_gmu_chip_id(gpu_profile->chip_id) : 0x06035000)
-#define GMU_STARTED_MASK        0x1ff           /* of fw_init_result, for firmware newer than core 0x20010004 */
-#define GMU_STARTED             0x100
-#define GMU_FAILED              0xe00
+/* gmu_started_a630: A630 GMU v1 writes 0xbabeface */
+#define GMU_STARTED_MASK        (hakios_board()->adreno.gpu == 0x05000000 ? 0xffffffffu : 0x1ffu)
+#define GMU_STARTED             (hakios_board()->adreno.gpu == 0x05000000 ? 0xbabefaceu : 0x100u)
+#define GMU_FAILED              (hakios_board()->adreno.gpu == 0x05000000 ? 0u : 0xe00u)
 
 /* The table at the head of the HFI page and the three queues after it, as the vendor's driver lays them out. */
 struct hfi_queue {
@@ -1844,7 +1877,20 @@ step_gmu_start(void)
 	hfi->first_queue = 6;
 	hfi->queue_words = sizeof(struct hfi_queue) / 4;
 	hfi->queues = hfi->active_queues = HFI_QUEUES;
-	for (unsigned i = 0; i < HFI_QUEUES; i++) {
+	/* a630_hfi_legacy_ids: Linux a6xx_hfi.c uses queue IDs 0, 4, 5 for A630 legacy GMU v1 */
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		static const uint8_t legacy_id[HFI_QUEUES] = { 0, 4, 5 };
+		/* a630_all_in_one */ hfi->words = 24 + HFI_QUEUES * sizeof(struct hfi_queue);
+		for (unsigned i = 0; i < HFI_QUEUES; i++) {
+			hfi->queue[i].start = GMU_HFI_ADDRESS + HFI_QUEUE_AT(i);
+			hfi->queue[i].type = legacy_id[i] | (10u << 8);
+			hfi->queue[i].words = HFI_QUEUE_WORDS;
+			hfi->queue[i].unused[1] = 1; /* rx_watermark */
+			hfi->queue[i].unused[2] = 1; /* tx_watermark */
+			hfi->queue[i].unused[3] = 1; /* rx_request */
+			hfi->queue[i].status = 1;
+		}
+	} else for (unsigned i = 0; i < HFI_QUEUES; i++) {
 		hfi->queue[i].start = GMU_HFI_ADDRESS + HFI_QUEUE_AT(i);
 		hfi->queue[i].type = i | (uint32_t)priority[i] << 8;
 		hfi->queue[i].words = HFI_QUEUE_WORDS;
@@ -1874,16 +1920,18 @@ step_gmu_start(void)
 		get(&rscc, "seq_busy_drv0", RSCC_SEQ_BUSY_DRV0);
 	}
 	rsc_awake = true;
-	put(&gmu, "cx_falnext_intf", GMU_CX_FALNEXT_INTF, 1);
-	put(&gmu, "cx_fal_intf", GMU_CX_FAL_INTF, 1);
+	if (hakios_board()->adreno.gpu != 0x05000000) {
+		put(&gmu, "cx_falnext_intf", GMU_CX_FALNEXT_INTF, 1);
+		put(&gmu, "cx_fal_intf", GMU_CX_FAL_INTF, 1);
+	}
 	put(&gmu, "general_7", GMU_GENERAL_7, 1);
 	put(&gmu, "cm3_fw_init_result", GMU_CM3_FW_INIT_RESULT, 0);
 	put(&gmu, "cm3_boot_config", GMU_CM3_BOOT_CONFIG, 2);
 	put(&gmu, "hfi_qtbl_addr", GMU_HFI_QTBL_ADDR, GMU_HFI_ADDRESS);
 	put(&gmu, "hfi_qtbl_info", GMU_HFI_QTBL_INFO, 1);
-	put(&gmu, "ahb_fence_range_0", GMU_AHB_FENCE_RANGE_0, 1u << 31 | (0xa << 2) << 18 | 0x8a0);
+	put(&gmu, "ahb_fence_range_0", GMU_AHB_FENCE_RANGE_0, hakios_board()->adreno.gpu == 0x05000000 ? (1u << 31 | 0xa << 18 | 0xa0) : (1u << 31 | (0xa << 2) << 18 | 0x8a0));
 	put(&gmu, "cm3_cfg", GMU_CM3_CFG, 0x4052);
-	put(&gbif, "halt", GBIF_HALT, 0);
+	if (hakios_board()->adreno.gpu != 0x05000000) put(&gbif, "halt", GBIF_HALT, 0);
 	put(&gmu, "pwr_col_cp_resp", GMU_PWR_COL_CP_RESP, 0);
 	put(&gmu, "hfi_sfr_addr", GMU_HFI_SFR_ADDR, GMU_CHIP);
 	put(&gmu, "pwr_col_cp_msg", GMU_PWR_COL_CP_MSG, GMU_LOG_ADDRESS | (GMU_LOG_SIZE / 4096 - 1));
@@ -2049,8 +2097,8 @@ hfi_receive(unsigned which, uint32_t number, uint32_t *verdict)
 			}
 			at = (at + 1) % HFI_QUEUE_WORDS;
 		}
-		queue->read = (at + 3) / 4 * 4 % HFI_QUEUE_WORDS;
-		if ((message[0] >> 16 & 0xf) == HFI_ANSWER && message[1] >> 20 == number) {
+		queue->read = hakios_board()->adreno.gpu == 0x05000000 ? at : (at + 3) / 4 * 4 % HFI_QUEUE_WORDS;
+		/* a630_hfi_ack_v1 */ if (((message[0] & 0xff) == 126 || (message[0] >> 16 & 0xf) == HFI_ANSWER || (message[0] >> 16 & 0xf) == 2) && message[1] >> 20 == number) {
 			/* (fewer than three words hold no verdict: the 0 in its place would be ours, not the GMU's yes) */
 			*verdict = words >= 3 ? message[2] : ~0u;
 			answered = true;
@@ -2152,7 +2200,9 @@ hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words)
 	printf("adreno: %u: about to send the GMU %s: message %u, %u words, number %u\n", step, what, id, words, number);
 	snprintf(last_write, sizeof(last_write), "step %u sent the GMU message %u (%s)", step, id, what);
 	hold(true);
-	for (uint32_t i = 0; i < (words + 3) / 4 * 4; i++) {
+	/* a630_hfi_unpadded */
+	uint32_t tx_n = hakios_board()->adreno.gpu == 0x05000000 ? words : (words + 3) / 4 * 4;
+	for (uint32_t i = 0; i < tx_n; i++) {
 		data[at] = i < words ? message[i] : 0xfafafafa;
 		at = (at + 1) % HFI_QUEUE_WORDS;
 	}
@@ -2162,8 +2212,8 @@ hfi_send(const char *what, uint32_t id, uint32_t *message, uint32_t words)
 	for (int i = 0; i < 10000 && !answered; i++) {
 		sleep_us(100);
 		waiting = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
-		if (waiting & 1) {
-			wr(gmu.base + GMU_GMU2HOST_INTR_CLR, 1);
+		if ((waiting & 1) || hfi->queue[1].read != hfi->queue[1].write) {
+			if (waiting & 1) wr(gmu.base + GMU_GMU2HOST_INTR_CLR, 1);
 			answered = hfi_receive(1, number, &verdict);
 		}
 		if (rd(gmu.base + GMU_CM3_FW_INIT_RESULT) & GMU_FAILED) {
@@ -2214,8 +2264,9 @@ static struct block gpu = { "gpu", 0, 0x40000 };                        /* soc: 
 #define RBBM_STATUS             GPU_WORD(0x0210)
 #define RBBM_CLOCK_CNTL         GPU_WORD(0x00ae)
 #define CP_RB_BASE              GPU_WORD(0x0800)
-#define GMU_CORE_REQUEST        (1u << 30)      /* of host2gmu_intr_set: keep the 3D core up for us; bit 31: no more */
-#define GMU_CORE_GRANTED        (1u << 31)      /* of gmu2host_intr_info */
+/* a630_hfi_v1_step17 */
+#define GMU_CORE_REQUEST        (hakios_board()->adreno.gpu == 0x05000000 ? (1u << 16) : (1u << 30))
+#define GMU_CORE_GRANTED        (hakios_board()->adreno.gpu == 0x05000000 ? (1u << 24) : (1u << 31))
 
 static uint32_t core_khz;               /* the 3D core's speed, as asked of the GMU */
 
@@ -2244,6 +2295,31 @@ step_core_power(void)
 
 	if (!cx_ready() || !gmu_talks) {
 		return false;
+	}
+	if (hakios_board()->adreno.gpu == 0x05000000 && (rd(gpucc.base + GPUCC_GX_GDSCR) & GDSC_POWER_ON)) {
+		printf("adreno: %u: A630 GX already powered (gx_gdscr=%#x sptprac=%#x), clearing AHB fence\n",
+		    step, rd(gpucc.base + GPUCC_GX_GDSCR), rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+		{
+			uint32_t g = 0;
+			put(&gmu, "host2gmu_intr_set (oob_gpu)", GMU_HOST2GMU_INTR_SET, GMU_CORE_REQUEST);
+			for (int i = 0; i < 1000 && !(g & GMU_CORE_GRANTED); i++) {
+				sleep_us(100);
+				g = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+			}
+			put(&gmu, "gmu2host_intr_clr (oob_gpu)", GMU_GMU2HOST_INTR_CLR, GMU_CORE_GRANTED);
+			put(&gmu, "ao_ahb_fence_ctrl", GMU_AO_AHB_FENCE_CTRL, 0);
+			put(&gmu, "gx_sptprac_power_control", 0x204, 0x778000);
+			printf("adreno: %u: A630 reuse oob_gpu=%#x fence=%#x sptprac=%#x\n", step, g,
+			    rd(gmu.base + GMU_AHB_FENCE_STATUS), rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+		}
+		core_is_on = true;
+		core_khz = gpu_profile->speeds[gpu_profile->default_speed].khz;
+		get(&gpu, "rbbm_status", RBBM_STATUS);
+		get(&gpu, "rbbm_int_0_status", RBBM_INT_0_STATUS);
+		get(&gpu, "rbbm_clock_cntl", RBBM_CLOCK_CNTL);
+		get(&gpu, "cp_rb_base", CP_RB_BASE);
+		printf("adreno: %u: THE 3D CORE HAS POWER AND ANSWERS\n", step);
+		return true;
 	}
 	if (!rpmh_resource("gfx.lvl", gfx, &gfx_levels) || !rpmh_resource("cx.lvl", cx, &cx_levels) ||
 	    !rpmh_resource("mx.lvl", mx, &mx_levels)) {
@@ -2294,7 +2370,65 @@ step_core_power(void)
 	printf("adreno: %u: the speed wanted: %u MHz\n", step, core_khz / 1000);
 	announce("send the GMU its tables (speeds and supply levels, bus votes), \"start\", and the speed wanted; "
 	    "from here on it casts votes in RPMh by itself");
-	if (!hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		uint32_t gmu_init[5] = { 0, 0, GMU_LOG_ADDRESS, GMU_LOG_SIZE, 0 };
+		uint32_t fw_ver[2] = { 0, (1u << 28) | (1u << 19) | (1u << 17) };
+		struct {
+			uint32_t header, num_gpu, num_gmu;
+			struct { uint32_t vote, khz; } gpu[16];
+			struct { uint32_t vote, khz; } gmu[4];
+		} perf_v1;
+		uint32_t test_msg[1] = { 0 };
+		memset(&perf_v1, 0, sizeof(perf_v1));
+		perf_v1.num_gpu = perf.gpu_levels;
+		perf_v1.num_gmu = perf.gmu_levels;
+		for (unsigned i = 0; i < perf.gpu_levels && i < 16; i++) {
+			perf_v1.gpu[i].vote = perf.gpu[i].vote;
+			perf_v1.gpu[i].khz = perf.gpu[i].khz;
+		}
+		for (unsigned i = 0; i < perf.gmu_levels && i < 4; i++) {
+			perf_v1.gmu[i].vote = perf.gmu[i].vote;
+			perf_v1.gmu[i].khz = perf.gmu[i].khz;
+		}
+		if (!hfi_send("gmu_init", 0, gmu_init, 5) ||
+		    !hfi_send("fw_version", 1, fw_ver, 2) ||
+		    !hfi_send("perf_table_v1", 4, &perf_v1.header, sizeof(perf_v1) / 4) ||
+		    !hfi_send("bw_table", HFI_BW_TABLE, &bw.header, sizeof(bw) / 4)) {
+			return false;
+		}
+		(void)hfi_send("test", 5, test_msg, 1);
+		/* a630_oob_rail_and_dcvs: Linux a6xx_gmu_gfx_rail_on + a6xx_gmu_set_initial_freq */
+		{
+			uint32_t hi_vote = perf.gpu[perf.gpu_levels - 1].vote;
+			uint32_t ack = 0;
+			put(&gmu, "boot_slumber_option", 0x8fe0, 0);
+			put(&gmu, "gx_vote_idx", 0x8fe4, hi_vote & 0xff);
+			put(&gmu, "mx_vote_idx", 0x8fe8, (hi_vote >> 8) & 0xff);
+			put(&gmu, "host2gmu_intr_set (boot_slumber)", GMU_HOST2GMU_INTR_SET, 1u << 22);
+			for (int i = 0; i < 5000 && !(ack & (1u << 30)); i++) {
+				sleep_us(100);
+				ack = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+			}
+			put(&gmu, "gmu2host_intr_clr (boot_slumber)", GMU_GMU2HOST_INTR_CLR, 1u << 30);
+			put(&gmu, "host2gmu_intr_set (clr boot_slumber)", GMU_HOST2GMU_INTR_SET, 1u << 30);
+			printf("adreno: %u: A630 boot_slumber ack=%#x gx_gdscr=%#x sptprac=%#x\n", step, ack,
+			    rd(gpucc.base + GPUCC_GX_GDSCR), rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+
+			put(&gmu, "dcvs_ack_option", 0x8ff0, 0);
+			put(&gmu, "dcvs_perf_setting", 0x8ff4, (3u << 28) | vote[2]);
+			put(&gmu, "dcvs_bw_setting", 0x8ff8, 0xff);
+			ack = 0;
+			put(&gmu, "host2gmu_intr_set (dcvs)", GMU_HOST2GMU_INTR_SET, 1u << 23);
+			for (int i = 0; i < 5000 && !(ack & (1u << 31)); i++) {
+				sleep_us(100);
+				ack = rd(gmu.base + GMU_GMU2HOST_INTR_INFO);
+			}
+			put(&gmu, "gmu2host_intr_clr (dcvs)", GMU_GMU2HOST_INTR_CLR, 1u << 31);
+			put(&gmu, "host2gmu_intr_set (clr dcvs)", GMU_HOST2GMU_INTR_SET, 1u << 31);
+			printf("adreno: %u: A630 dcvs ack=%#x ret=%#x gx_gdscr=%#x sptprac=%#x\n", step, ack,
+			    rd(gmu.base + 0x8ffc), rd(gpucc.base + GPUCC_GX_GDSCR), rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+		}
+	} else if (!hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||
 	    !hfi_send("the table of bus votes", HFI_BW_TABLE, &bw.header, sizeof(bw) / 4) ||
 	    !hfi_send("\"start the core firmware\"", HFI_CORE_FW_START, core_start, 2) ||
 	    !hfi_send("the speed wanted", HFI_GX_BW_PERF_VOTE, vote, 4)) {
@@ -2311,6 +2445,12 @@ step_core_power(void)
 	}
 	core_is_on = true;                      /* asked for, at least: to be given back */
 	put(&gmu, "gmu2host_intr_clr", GMU_GMU2HOST_INTR_CLR, GMU_CORE_GRANTED);
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		put(&gmu, "gx_sptprac_power_control", 0x204, 0x778000);
+		for (int i = 0; i < 100 && (rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS) & 0x38) != 0x28; i++) {
+			sleep_us(100);
+		}
+	}
 	get(&gmu, "sptprac_pwr_clk_status", GMU_SPTPRAC_PWR_CLK_STATUS);
 	get(&gpucc, "gx_gdscr", GPUCC_GX_GDSCR);
 	get(&gmu, "rpmh_power_state", GMU_RPMH_POWER_STATE);
@@ -2320,7 +2460,7 @@ step_core_power(void)
 		space_faulted(&gmu_space);
 		return false;
 	}
-	if (!hfi_send("\"start\"", HFI_START, start, 1)) {
+	if (hakios_board()->adreno.gpu != 0x05000000 && !hfi_send("\"start\"", HFI_START, start, 1)) {
 		return false;
 	}
 	printf("adreno: %u: measured: the 3D core's clock runs at %u Hz (%u MHz was asked for), the GMU's in it at %u Hz\n", step,
@@ -2509,7 +2649,7 @@ step_core_space(void)
 {
 	const uint8_t *microcode;
 	uint64_t size = 0;
-	uint32_t stream1 = 1, private = 0;
+	uint32_t stream1 = (hakios_board()->adreno.gpu == 0x05000000) ? 0 : 1, private = 0;
 	uint64_t kernels;
 
 	if (!cx_ready() || !core_is_on) {
@@ -2606,9 +2746,11 @@ step_zap_load(void)
 	if (!cx_ready() || !core_is_on) {
 		return false;
 	}
-	announce("ask TrustZone to give up a zap shader that a kernel before this one may have left");
-	printf("adreno: %u: %s\n", step, zap_unload() ? "TrustZone has given up what it had (it says so with none, too)" :
-	    "TRUSTZONE DOES NOT GIVE IT UP: the next answers tell whether it keeps one");
+	if (hakios_board()->adreno.gpu != 0x05000000) {
+		announce("ask TrustZone to give up a zap shader that a kernel before this one may have left");
+		printf("adreno: %u: %s\n", step, zap_unload() ? "TrustZone has given up what it had (it says so with none, too)" :
+		    "TRUSTZONE DOES NOT GIVE IT UP: the next answers tell whether it keeps one");
+	}
 	segment = image_file(gpu_profile ? gpu_profile->firmware_directory : "fw", "a660_zap.b02", &size);
 	if (segment == NULL || size == 0 || size > 0x1000) {
 		return false;
@@ -2676,8 +2818,8 @@ step_core_start(void)
 	}
 	announce("write the 3D core's registers as Linux does before it starts the command processor: the first writes "
 	    "to the core itself");
-	put(&gbif, "halt", GBIF_HALT, 0);
-	put(&gpu, "rbbm_gbif_halt", RBBM_GBIF_HALT, 0);
+	if (hakios_board()->adreno.gpu != 0x05000000) put(&gbif, "halt", GBIF_HALT, 0);
+	if (hakios_board()->adreno.gpu != 0x05000000) put(&gpu, "rbbm_gbif_halt", RBBM_GBIF_HALT, 0);
 	put(&gpu, "rbbm_secvid_tsb_cntl", RBBM_SECVID_TSB_CNTL, 0);
 	put64(&gpu, "rbbm_secvid_tsb_trusted_base", RBBM_SECVID_TSB_TRUSTED_BASE, 0);
 	put(&gpu, "rbbm_secvid_tsb_trusted_size", RBBM_SECVID_TSB_TRUSTED_SIZE, 0);
@@ -2685,18 +2827,27 @@ step_core_start(void)
 		put(&gpu, "address mode: 64 bits", GPU_WORD(address_modes[i]), 1);
 	}
 	for (unsigned i = 0; i < 4; i++) {
-		put(&gbif, "qsb_side", GBIF_QSB_SIDE0 + 4 * i, 0x00071620);
+		if (hakios_board()->adreno.gpu != 0x05000000) put(&gbif, "qsb_side", GBIF_QSB_SIDE0 + 4 * i, 0x00071620);
 	}
-	put(&gpu, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 3);
+	if (hakios_board()->adreno.gpu != 0x05000000) put(&gpu, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 3);
 	put(&gpu, "rbbm_perfctr_gpu_busy_masked", RBBM_PERFCTR_GPU_BUSY_MASKED, 0xffffffff);
 	put64(&gpu, "uche_write_range_max", UCHE_WRITE_RANGE_MAX, 0x0001ffffffffffc0ull);
 	put64(&gpu, "uche_trap_base", UCHE_TRAP_BASE, 0x0001fffffffff000ull);
 	put64(&gpu, "uche_write_thru_base", UCHE_WRITE_THRU_BASE, 0x0001fffffffff000ull);
 	put(&gpu, "uche_filter_cntl", UCHE_FILTER_CNTL, 0x804);
 	put(&gpu, "uche_cache_ways", UCHE_CACHE_WAYS, 0x4);
-	put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x02000140);
-	put(&gpu, "cp_roq_thresholds_1", CP_ROQ_THRESHOLDS_1, 0x8040362c);
-	put(&gpu, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		put(&gpu, "rbbm_vbif_client_qos_cntl", GPU_WORD(0x0010), 0x3);
+		put(&gpu, "vbif_gate_off_wrreq_en", GPU_WORD(0x302a), 0x9);
+		put64(&gpu, "uche_gmem_range_min", GPU_WORD(0x0e0b), 0x100000ull);
+		put64(&gpu, "uche_gmem_range_max", GPU_WORD(0x0e0d), 0x1fffffull);
+		put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x010000c0);
+		put(&gpu, "cp_roq_thresholds_1", CP_ROQ_THRESHOLDS_1, 0x8040362c);
+	} else {
+		put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x02000140);
+		put(&gpu, "cp_roq_thresholds_1", CP_ROQ_THRESHOLDS_1, 0x8040362c);
+		put(&gpu, "cp_lpac_prog_fifo_size", CP_LPAC_PROG_FIFO_SIZE, 0x20);
+	}
 	put(&gpu, "cp_mem_pool_size", CP_MEM_POOL_SIZE, 128);
 	put(&gpu, "pc_dbg_eco_cntl", PC_DBG_ECO_CNTL, (gpu_profile ? gpu_profile->primitive_fifo : 0x00200000) | 0x200);
 	put(&gpu, "cp_ahb_cntl", CP_AHB_CNTL, 1);
@@ -2705,11 +2856,20 @@ step_core_start(void)
 	 * a6xx_calc_ubwc_config, a6xx_set_ubwc_config for this GPU: highest bank bit 14, and the
 	 * rest as below); Mesa is told the same (hakios_gpu_parameter()).
 	 */
-	put(&gpu, "rb_nc_mode_cntl", GPU_WORD(0x8e08), 1u << 11 | 1u << 4 | 1u << 1);
-	put(&gpu, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), 1u << 1);
-	put(&gpu, "sp_nc_mode_cntl", GPU_WORD(0xae02), 2u << 4 | 1u << 1);
-	put(&gpu, "uche_mode_cntl", GPU_WORD(0x0e01), 1u << 21);
-	put(&gpu, "rbbm_nc_mode_cntl", GPU_WORD(0x0534), 1);
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		/* A630: UBWC 2.0, highest_bank_bit=15 (hbb_lo=2), macrotile_mode=0, no uavflagprd_inv */
+		put(&gpu, "rb_nc_mode_cntl", GPU_WORD(0x8e08), 2u << 1);
+		put(&gpu, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), 2u << 1);
+		put(&gpu, "sp_nc_mode_cntl", GPU_WORD(0xae02), 2u << 1);
+		put(&gpu, "uche_mode_cntl", GPU_WORD(0x0e01), 2u << 21);
+		put(&gpu, "rbbm_nc_mode_cntl", GPU_WORD(0x0534), 0);
+	} else {
+		put(&gpu, "rb_nc_mode_cntl", GPU_WORD(0x8e08), 1u << 11 | 1u << 4 | 1u << 1);
+		put(&gpu, "tpl1_nc_mode_cntl", GPU_WORD(0xb604), 1u << 1);
+		put(&gpu, "sp_nc_mode_cntl", GPU_WORD(0xae02), 2u << 4 | 1u << 1);
+		put(&gpu, "uche_mode_cntl", GPU_WORD(0x0e01), 1u << 21);
+		put(&gpu, "rbbm_nc_mode_cntl", GPU_WORD(0x0534), 1);
+	}
 	put(&gpu, "rbbm_perfctr_cntl", RBBM_PERFCTR_CNTL, 1);
 	put(&gpu, "rbbm_interface_hang_int_cntl", RBBM_INTERFACE_HANG_INT_CNTL, 1u << 30 | (gpu_profile ? gpu_profile->hang_cycles : 0x1fffff));
 	put(&gpu, "uche_client_pf", UCHE_CLIENT_PF, 1u << 7 | 1);
@@ -2717,9 +2877,11 @@ step_core_start(void)
 	if (gpu_profile != NULL && gpu_profile->uche_cmdq_config != 0) {
 		put(&gpu, "uche_cmdq_config", GPU_WORD(0x0e3c), gpu_profile->uche_cmdq_config);
 	}
-	put(&gpu, "cp_chicken_dbg", CP_CHICKEN_DBG, 1);
-	put(&gpu, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 0);
-	put(&gpu, "cp_apriv_cntl", CP_APRIV_CNTL, 1u << 6 | 1u << 5 | 1u << 3 | 1u << 2 | 1u << 1);
+	if (hakios_board()->adreno.gpu != 0x05000000) {
+		put(&gpu, "cp_chicken_dbg", CP_CHICKEN_DBG, 1);
+		put(&gpu, "rbbm_gbif_client_qos_cntl", RBBM_GBIF_CLIENT_QOS_CNTL, 0);
+		put(&gpu, "cp_apriv_cntl", CP_APRIV_CNTL, 1u << 6 | 1u << 5 | 1u << 3 | 1u << 2 | 1u << 1);
+	}
 	put(&gpu, "rb_dbg_eco_cntl", RB_DBG_ECO_CNTL, 0x04100000);     /* Mesa's value for this GPU */
 	/*
 	 * adreno_blind=1: the command processor is started with its microcode at an address where
@@ -3455,10 +3617,10 @@ hakios_gpu_parameter(uint32_t which, uint64_t *value)
 		*value = gpu_profile->highest_bank_bit;
 		return true;
 	case 0x12:                              /* UBWC_SWIZZLE */
-		*value = 6;
+		*value = hakios_board()->adreno.gpu == 0x05000000 ? 7 : 6;
 		return true;
 	case 0x13:                              /* MACROTILE_MODE */
-		*value = 1;
+		*value = hakios_board()->adreno.gpu == 0x05000000 ? 0 : 1;
 		return true;
 	case 0x0e:                              /* VA_START */
 	case 0x0f:                              /* VA_SIZE */

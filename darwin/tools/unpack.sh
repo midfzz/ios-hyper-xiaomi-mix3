@@ -40,7 +40,7 @@ trap 'rm -rf "$WORK"' EXIT
 UNZBM=$WORK/unzbm
 cc -O2 -w -o "$UNZBM" "$REPO/kernel/deps/build/lzbitmap/unzbm.c" "$REPO/kernel/deps/build/lzbitmap/libzbitmap.c"
 
-unzip -o -q "$IPSW" BuildManifest.plist -d "$OUT"
+7z e -y "$IPSW" BuildManifest.plist -o"$OUT" >/dev/null
 # NAME PATH, for the images and the device tree of the IPSW's first build identity
 python3 - "$OUT/BuildManifest.plist" > "$WORK/parts" <<'PY'
 import plistlib, sys
@@ -81,11 +81,11 @@ PY
 image() { # image PATH-IN-IPSW: the disk image out of the IPSW, decrypted, in WORK; its path on stdout
 	local image
 	image=$WORK/$(basename "$1")
-	unzip -o -q -j "$IPSW" "$1" -d "$WORK" || return 1
 	if [ "${image%.aea}" != "$image" ]; then
-		(cd "$WORK" && ipsw fw aea "$image" -o "$WORK" > /dev/null 2>&1) || { echo "unpack.sh: ipsw could not decrypt $1" >&2; return 1; }
-		rm "$image"
 		image=${image%.aea}
+		python3 "$HERE/aea.py" decrypt "$IPSW" "$1" "$image" >&2 || { echo "unpack.sh: aea.py could not decrypt $1" >&2; return 1; }
+	else
+		7z e -y "$IPSW" "$1" -o"$WORK" >/dev/null || return 1
 	fi
 	[ -s "$image" ] || { echo "unpack.sh: $1: no image came out of the IPSW" >&2; return 1; }
 	echo "$image"
@@ -149,7 +149,7 @@ while read -r name path; do
 	case "$name" in
 	rootfs | cryptex/os | cryptex/app) unpack "$name" "$path" ;;
 	devicetree)
-		unzip -o -q -j "$IPSW" "$path" -d "$WORK"
+		7z e -y "$IPSW" "$path" -o"$WORK" >/dev/null
 		ipsw img4 im4p extract "$WORK/$(basename "$path")" -o "$OUT/DeviceTree.bin" > /dev/null 2>&1
 		echo "unpack.sh: the device tree: $(basename "$path")" ;;
 	esac

@@ -82,7 +82,7 @@ $DYN -dynamiclib -install_name /hakios/lib/libhakios-sileotrace.dylib -o "$O/lib
 # Installer 1.0; its daemon /hakios/bin/installerd is built by root26-darwin.sh)
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-installer.dylib -framework Foundation -framework UIKit -framework QuartzCore -lz -lobjc -o "$O/libhakios-installer.dylib" "$RN/../components/installer/sb_installer.m"
 # tweaks' settings panes in Settings: a "Tweaks" row under iOS 27's SwiftUI root list (components/settings/tweak_prefs.m, 11-24)
-$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-tweakprefs.dylib -framework Foundation -framework UIKit -framework CoreGraphics -lobjc -o "$O/libhakios-tweakprefs.dylib" "$RN/../components/settings/tweak_prefs.m" "$RN/../components/power/battery_health.m"
+$DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-tweakprefs.dylib -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -lobjc -o "$O/libhakios-tweakprefs.dylib" "$RN/../components/settings/tweak_prefs.m" "$RN/../components/power/battery_health.m"
 # iOS 27's Apple Intelligence look around today's Siri, on unless siri_look=0 (components/siri/siri_look.m, siri_look_settings.m). The
 # second one names two functions that only Settings has, so they are looked up when it loads
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-sirilook.dylib -framework Foundation -lobjc -o "$O/libhakios-sirilook.dylib" "$RN/../components/siri/siri_look.m"
@@ -222,7 +222,7 @@ $DYN -x c++ -std=c++17 -dynamiclib -install_name /usr/lib/libstdc++.6.dylib -com
 	-current_version 104.1.0 -Wl,-reexport-lc++ -Wl,-reexport-lc++abi -o "$O/libstdc++.6.dylib" "$RN/../components/compat/stdcxx/gnu_compat.cpp"
 # (plain arm64, not arm64e: it goes into ipatool and unfairplay, which are Go programs built for arm64)
 FULLFSYNC_TMP=$(mktemp -d)
-xnu-clang -target arm64-apple-ios16.0 -isysroot "$SDK" --ld-path="$DARWIN_LD" -O2 -dynamiclib -install_name /hakios/lib/libhakios-fullfsync.dylib \
+xnu-clang -target arm64-apple-ios16.0 -isysroot "$SDK" $([ "$DARWIN_LLD" = 0 ] && echo "--ld-path=$DARWIN_LD") -O2 -dynamiclib -install_name /hakios/lib/libhakios-fullfsync.dylib \
 	-o "$FULLFSYNC_TMP/libhakios-fullfsync.dylib" "$RN/../components/store/fullfsync.c"
 $DYN -fobjc-arc -dynamiclib -install_name /hakios/lib/libhakios-storeget.dylib -framework Foundation -framework UIKit -framework QuartzCore \
 	-framework CoreGraphics -lobjc -o "$O/libhakios-storeget.dylib" "$RN/../components/store/hakios_get.m" "$RN/../components/store/hakios_account.m" "$RN/../components/store/hakios_key.m" "$RN/../components/store/appstore_corner_fix.c"

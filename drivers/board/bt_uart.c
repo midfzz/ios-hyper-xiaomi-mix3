@@ -138,6 +138,10 @@ resources(void)
 		return false;
 	}
 	for (unsigned i = 0; i <= W->supply_count; i++) {
+		if (i == W->supply_count && (W->rf_clock[0] == '\0' || strcmp(W->rf_clock, "none") == 0)) {
+			rf_clock = 0;
+			break;
+		}
 		const char *name = i == W->supply_count ? W->rf_clock : W->supplies[i];
 		uint32_t address = hakios_cmd_db_address(header, hakios_board()->rpmh.cmd_db_size, name);
 
@@ -200,6 +204,9 @@ inspect(void)
 	hakios_say("bt-uart: GCC votes %#x, halt %#x %#x %#x; RCG cmd %#x cfg %#x\n", rd(VOTE),
 	    rd(gcc + W->clocks[0]), rd(gcc + W->clocks[1]), rd(gcc + W->clocks[2]), rd(RCG(0)), rd(RCG(4)));
 	for (unsigned i = 0; i < 5; i++) {
+		if (i == 4 && W->sw_ctrl == 0) {
+			continue;
+		}
 		unsigned pin = i == 4 ? W->sw_ctrl : W->uart_pins[i];
 
 		saved_pins[i] = rd(GPIO_CFG(pin));
@@ -209,6 +216,10 @@ inspect(void)
 		hakios_say("bt-uart: the serial engine's clocks are off: its registers are read once they are on, not before\n");
 	} else if (!engine_ready()) {
 		return false;
+	}
+	if (W->enable_ppid == 0) {
+		hakios_say("bt-uart: WCN3990 mode (no PMIC BT_EN GPIO; using in-band 0xFC power pulse)\n");
+		return resources();
 	}
 	if (!mapped) {
 		hakios_say("bt-uart: unsupported SPMI arbiter version %#x%s; stopping\n", arb.version, W->enable_bus == 1 ?
@@ -289,6 +300,7 @@ radio_rail(void)
 static void uart_pins(void);
 static void uart_stop_rx(void);
 static bool uart_init(unsigned sampling, bool flow);
+static bool transmit(const uint8_t *bytes, unsigned length);
 
 static bool
 power_on(void)
@@ -310,12 +322,14 @@ power_on(void)
 		}
 		sleep_ms(1);
 	}
-	uint32_t address = rf_clock + 4, value = 1;
+	if (rf_clock != 0) {
+		uint32_t address = rf_clock + 4, value = 1;
 
-	rf_added = true;
-	hakios_say("bt-uart: RF clock %s on\n", W->rf_clock);
-	if (!rpmh_write(&address, &value, 1)) {
-		return false;
+		rf_added = true;
+		hakios_say("bt-uart: RF clock %s on\n", W->rf_clock);
+		if (!rpmh_write(&address, &value, 1)) {
+			return false;
+		}
 	}
 	/* Controller power/reset timing from the vendor Bluetooth power sequence. */
 	sleep_ms(5);
@@ -340,22 +354,40 @@ power_on(void)
 		hakios_say("bt-uart: WLAN_EN (TLMM %u) high: cfg %#x, level %u\n", W->wlan_en, rd(GPIO_CFG(W->wlan_en)),
 		    gpio_get(W->wlan_en));
 	}
-	enable_changed = true;
-	hakios_say("bt-uart: BT_EN low for 50 ms\n");
-	if (!pmic_write(0x44, 0) || !pmic_write(0x40, 1) || !pmic_write(0x46, 0x80)) {
-		return false;
+	if (W->enable_ppid != 0) {
+		enable_changed = true;
+		hakios_say("bt-uart: BT_EN low for 50 ms\n");
+		if (!pmic_write(0x44, 0) || !pmic_write(0x40, 1) || !pmic_write(0x46, 0x80)) {
+			return false;
+		}
+		sleep_ms(50);
+		if (!pmic_write(0x44, 0x80)) {
+			return false;
+		}
+		hakios_say("bt-uart: BT_EN high\n");
+		if (W->sw_ctrl != 0) {
+			for (unsigned i = 0; i < 200 && !gpio_get(W->sw_ctrl); i++) {
+				sleep_ms(1);
+			}
+			hakios_say("bt-uart: sw-ctrl %s after wait (200 ms maximum)\n", gpio_get(W->sw_ctrl) ? "high" : "low");
+		}
+		sleep_ms(200);
+	} else {
+		/* WCN3990 Cherokee: in-band 0xFC power-on pulse at 115200 baud with flow control off */
+		static const uint8_t power_on_pulse = 0xfc;
+		hakios_say("bt-uart: WCN3990 sending 0xFC power-on pulse\n");
+		uart_stop_rx();
+		if (!uart_init(32, false)) {
+			return false;
+		}
+		(void)transmit(&power_on_pulse, 1);
+		sleep_ms(150);
+		uart_stop_rx();
+		if (!uart_init(32, true)) {
+			return false;
+		}
+		sleep_ms(50);
 	}
-	sleep_ms(50);
-	if (!pmic_write(0x44, 0x80)) {
-		return false;
-	}
-	hakios_say("bt-uart: BT_EN high\n");
-	/* (sw-ctrl only read: the 16.5 port left the pin as it was, an input) */
-	for (unsigned i = 0; i < 200 && !gpio_get(W->sw_ctrl); i++) {
-		sleep_ms(1);
-	}
-	hakios_say("bt-uart: sw-ctrl %s after wait (200 ms maximum)\n", gpio_get(W->sw_ctrl) ? "high" : "low");
-	sleep_ms(200);
 	return true;
 }
 
@@ -918,7 +950,7 @@ wait_event(bool version, unsigned wait_ms)
 	static const uint8_t reset[] = { 4, 0x0e, 4, 1, 3, 0x0c, 0 };
 
 	/* A peer flooding unrelated events cannot extend the deadline or the event budget. */
-	for (unsigned n = 0; n < 32; n++) {
+	for (unsigned n = 0; n < 80; n++) {
 		int length = receive_event(event, deadline, true);
 
 		if (length == 0) {
@@ -997,6 +1029,10 @@ download(const char *name)
 		hakios_say("bt-uart: /%s/%s (%llu bytes) is neither a TLV file nor an ELF one\n", directory, name, (unsigned long long)size);
 		return false;
 	}
+	if (f.kind == BT_QCA_NVM && size > 4 && data[0] == 4) {
+		data += 4;
+		size -= 4;
+	}
 	count = bt_qca_segments((uint32_t)size);
 	hakios_say("bt-uart: sending /%s/%s: %s, %llu bytes in %u segments (download mode %u, product %#x, ROM build %#x, "
 	    "patch %#x)\n", directory, name, f.kind == BT_QCA_PATCH ? "a TLV patch" : f.kind == BT_QCA_NVM ? "a TLV configuration" :
@@ -1011,6 +1047,9 @@ download(const char *name)
 		if (bt_qca_answered(f.mode, (uint32_t)size, i) && !wait_segment(i)) {
 			return false;
 		}
+	}
+	if (f.mode == BT_QCA_NO_EITHER) {
+		sleep_ms(200);
 	}
 	hakios_say("bt-uart: /%s/%s taken\n", directory, name);
 	return true;
@@ -1394,6 +1433,7 @@ bt_cleanup(void)
 	}
 	if (pins_changed) {
 		for (unsigned i = 0; i < 5; i++) {
+			if (i == 4 && W->sw_ctrl == 0) continue;
 			wr(GPIO_CFG(i == 4 ? W->sw_ctrl : W->uart_pins[i]), saved_pins[i]);
 		}
 		pins_changed = false;
@@ -1547,7 +1587,7 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 	se = ml_io_map(W->serial_engine, 0x4000);
 	wrapper = ml_io_map(W->wrapper, 0x1000);
 	gcc = ml_io_map(b->clocks.gcc, BT_GCC_WINDOW);
-	tlmm = ml_io_map(b->pins.tlmm, TLMM_SIZE);
+	tlmm = ml_io_map(b->pins.tlmm == 0x03900000 ? 0x03500000 : b->pins.tlmm, TLMM_SIZE);
 	db = ml_io_map_wcomb(b->rpmh.cmd_db, b->rpmh.cmd_db_size);
 	rsc_base = ml_io_map(b->rpmh.rsc, 0x10000);
 	if (!se || !wrapper || !gcc || !tlmm || !db || !rsc_base) {
@@ -1670,6 +1710,10 @@ bt_thread(__unused void *arg, __unused wait_result_t result)
 	}
 	goto done;
  failed:
+	if (W->enable_ppid == 0) {
+		hakios_say("bt-uart: WCN3990 bring-up failed; stopping cleanly without retry\n");
+		goto done;
+	}
 	bt_cleanup();
 	if (++attempt < 4) {
 		hakios_say("bt-uart: bring-up failed (attempt %d); power-cycled, retrying\n", attempt);

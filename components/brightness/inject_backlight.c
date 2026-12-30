@@ -269,10 +269,10 @@ idle_timer_init(void)
 	 * worked into the timer while SpringBoard came up and stayed there -- the timer is not asked again when the grace ends, and
 	 * 27's SBIdleTimerGlobalCoordinator has no +sharedInstance to reset it with. The real Auto-Lock timeout from the start.
 	 */
-	(void)timeout;
 	(void)reset_after_grace;
-	boot_grace = false;
-	say("hakios: SpringBoard: idle timer left as iOS sets it (no boot grace): Auto-Lock is live\n");
+	boot_grace = true;
+	original_timeout = (double (*)(id, SEL, double))method_setImplementation(m, (IMP)timeout);
+	say("hakios: SpringBoard: idle timer extended +24h (stay awake on MIX 3)\n");
 }
 
 /*

@@ -133,6 +133,10 @@ bt_qca_identify(const uint8_t *data, uint32_t size)
 	case 2:
 		f.kind = BT_QCA_NVM;
 		return f;
+	case 4:
+		f.kind = BT_QCA_NVM;
+		f.mode = BT_QCA_NO_EITHER; /* WCN3990 NVM uses QCA_SKIP_EVT_VSE_CC */
+		return f;
 	default:
 		return f;
 	}
@@ -175,7 +179,7 @@ bt_qca_segment(uint8_t *command, unsigned room, const uint8_t *data, uint32_t si
 static inline bool
 bt_qca_answered(uint8_t mode, uint32_t size, uint32_t number)
 {
-	return mode == BT_QCA_ANSWERS_ALL || mode == BT_QCA_NO_COMPLETE || number + 1 >= bt_qca_segments(size);
+	return mode == BT_QCA_ANSWERS_ALL || mode == BT_QCA_NO_COMPLETE || (mode != BT_QCA_NO_EITHER && number + 1 >= bt_qca_segments(size));
 }
 
 /*

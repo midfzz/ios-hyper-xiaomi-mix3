@@ -1280,6 +1280,57 @@ vbat_find_usbin(void)
 	say("vbat: no channel for the charger's USB input: whether the cable is in is not known (taken for in)\n");
 }
 
+
+/* ---- MIX 3 (perseus, SDM845 + PMI8998) read-only Fuel Gauge (0x240 reg 0x09) + USB_IN (0x213 reg 0x10) + CHGR (0x210 reg 0x06) ---- */
+static vm_offset_t fg_obs, usbin_obs, chgr_obs;
+
+static void
+perseus_fg_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	uint32_t tick = 0;
+
+	for (;;) {
+		uint8_t raw_soc = 0, raw_usb = 0, raw_chg = 0;
+		bool ok_soc = false, ok_usb = false, ok_chg = false;
+
+		if (fg_obs != 0) {
+			hakios_spmi_lock();
+			ok_soc = (hakios_spmi_read(fg_obs, 0x09, &raw_soc, 1) == NULL);
+			if (usbin_obs != 0) {
+				ok_usb = (hakios_spmi_read(usbin_obs, 0x10, &raw_usb, 1) == NULL);
+			}
+			if (chgr_obs != 0) {
+				ok_chg = (hakios_spmi_read(chgr_obs, 0x06, &raw_chg, 1) == NULL);
+			}
+			hakios_spmi_unlock();
+		}
+		if (ok_soc) {
+			uint32_t pct = ((uint32_t)raw_soc * 100u + 127u) / 255u;
+			if (pct > 100u) pct = 100u;
+			if (pct == 0u && raw_soc != 0) pct = 1u;
+			bool chg_active = ok_chg && ((raw_chg & 0x07u) >= 1u && (raw_chg & 0x07u) <= 4u);
+			bool cable = (ok_usb && ((raw_usb & 0x10u) != 0)) || chg_active;
+			struct hakios_battery_state s;
+
+			memset(&s, 0, sizeof(s));
+			s.size = sizeof(s);
+			s.percent_hundredths = pct * 100u;
+			s.voltage_uv = 3650000u + pct * 7000u;
+			s.temperature_hundredths = 2800;
+			s.present = 1;
+			s.external = cable ? 1 : 0;
+			s.status = vbat_status(s.external, cable && pct < 100u, pct * 10u);
+			hakios_battery_report(&s);
+			if (tick < 2 || tick % 12 == 0) {
+				say("vbat: pmi8998-fg: raw=0x%02x (%u%%) usb=0x%02x cable=%u\n",
+				    raw_soc, pct, raw_usb, cable ? 1u : 0u);
+			}
+		}
+		tick++;
+		IOSleep(5000);
+	}
+}
+
 void
 hakios_vbat_init(void)
 {
@@ -1304,9 +1355,31 @@ hakios_vbat_init(void)
 		say("vbat: disabled: the SoC file's spmi { } does not say where the arbiter is\n");
 		return;
 	}
-	if (!hakios_spmi_map(&arb) || arb.version >> 28 != 8) {
-		/* (the ADC's addresses and the request layout are popsicle's: PMK8850 on an arbiter of version 8) */
-		say("vbat: disabled: PMIC arbiter version %#x, not 8\n", arb.version);
+	if (!hakios_spmi_map(&arb)) {
+		say("vbat: disabled: SPMI arbiter could not be mapped\n");
+		return;
+	}
+	if (arb.version >> 28 != 8) {
+		/* MIX 3 (perseus, SDM845 SPMI v5): PMI8998 Fuel Gauge (0x240) + USB_IN (0x213) + CHGR (0x210), read-only */
+		uint16_t fg_ch = 0xffff, usb_ch = 0xffff, chg_ch = 0xffff;
+		for (uint32_t n = 0; n < arb.channels; n++) {
+			uint32_t m = hakios_spmi_channel_map(&arb, n);
+			if (m == 0) continue;
+			if (SPMI_ID_OF(m) == 0x240) fg_ch = (uint16_t)n;
+			else if (SPMI_ID_OF(m) == 0x213) usb_ch = (uint16_t)n;
+			else if (SPMI_ID_OF(m) == 0x210) chg_ch = (uint16_t)n;
+		}
+		if (fg_ch != 0xffff) {
+			fg_obs = hakios_spmi_observer(&arb, fg_ch);
+			if (usb_ch != 0xffff) usbin_obs = hakios_spmi_observer(&arb, usb_ch);
+			if (chg_ch != 0xffff) chgr_obs = hakios_spmi_observer(&arb, chg_ch);
+			say("vbat: pmi8998-fg: ch %u (obs %p), usbin ch %u\n", fg_ch, (void *)fg_obs, usb_ch);
+			if (fg_obs != 0 && kernel_thread_start(perseus_fg_thread, NULL, &thread) == KERN_SUCCESS) {
+				thread_deallocate(thread);
+			}
+		} else {
+			say("vbat: disabled: PMIC arbiter version %#x, no PMI8998 FG (0x240)\n", arb.version);
+		}
 		return;
 	}
 	for (uint32_t n = 0; n < arb.channels; n++) {

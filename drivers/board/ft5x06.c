@@ -532,9 +532,133 @@ reset_pulse(void)
  * The chip asked what it is, `tries' times a tenth of a second apart: its identity, its mode, its firmware's version.
  * True if a chip that works answered; said either way.
  */
+
+/* ---- STMicroelectronics FTS5 (fts_521, MIX 3 st_fts_e5 @ 0x49) over bit-banged I2C ---- */
+static struct ft5x06_frame stm_frame;
+
+static bool
+stmfts_write_cmd(const uint8_t *cmd, unsigned len)
+{
+	bool ok = true;
+
+	if (!bus_take()) {
+		return false;
+	}
+	i2c_gpio_start(&i2c_bus);
+	ok = i2c_gpio_write(&i2c_bus, (uint8_t)(ADDRESS << 1));
+	for (unsigned i = 0; ok && i < len; i++) {
+		ok = i2c_gpio_write(&i2c_bus, cmd[i]);
+	}
+	i2c_gpio_stop(&i2c_bus);
+	bus_give_back();
+	if (!ok) {
+		failed = not_acknowledged;
+	}
+	return ok;
+}
+
+static bool
+stmfts_sense_on(void)
+{
+	const uint8_t cmd_scan[3] = { 0xA0, 0x00, 0xFF };
+	return stmfts_write_cmd(cmd_scan, sizeof(cmd_scan));
+}
+
+static bool
+stmfts_identify(unsigned tries)
+{
+	uint8_t ev[8] = { 0 };
+	bool ok = false;
+
+	memset(&stm_frame, 0, sizeof(stm_frame));
+	for (unsigned attempt = 0; attempt < tries && !ok && !__atomic_load_n(&leaving, __ATOMIC_SEQ_CST); attempt++) {
+		if (attempt != 0) {
+			wait_ms(IDENTITY_GAP_MS);
+		}
+		if (stmfts_sense_on()) {
+			wait_ms(15);
+			ok = regs_read(0x86, ev, 8);
+		}
+	}
+	if (!ok) {
+		say("ft5x06: STMFTS5 at 0x%02x did not answer: %s\n", ADDRESS, failed ? failed : "no ack");
+		return false;
+	}
+	say("ft5x06: STMFTS5 (fts_521) at 0x%02x ready (first FIFO %02x %02x %02x %02x); sensing ON\n",
+	    ADDRESS, ev[0], ev[1], ev[2], ev[3]);
+	return true;
+}
+
+static bool
+stmfts_poll_once(unsigned tick)
+{
+	bool pending = !gpio_get(PIN_INT), changed = false;
+
+	if (!pending && (tick & 7) != 0) {
+		return true;
+	}
+	for (unsigned n = 0; n < 16; n++) {
+		uint8_t ev[8] = { 0 };
+
+		seen.looks++;
+		if (!regs_read(0x86, ev, 8)) {
+			seen.reads_failed++;
+			break;
+		}
+		if (ev[0] == 0x00) {
+			break;
+		}
+		if (trace && seen.reports < 20) {
+			say("ft5x06: STMFTS5 FIFO: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			    ev[0], ev[1], ev[2], ev[3], ev[4], ev[5], ev[6], ev[7]);
+		}
+		if (ev[0] == 0x03) {
+			/* EVT_ID_CONTROLLER_READY: re-enable sensing */
+			(void)stmfts_sense_on();
+		} else if (ev[0] == 0x13 || ev[0] == 0x23) {
+			/* EVT_ID_ENTER_POINT (0x13) / EVT_ID_MOTION_POINT (0x23) */
+			uint32_t id = (ev[1] >> 4) & 0x0f;
+			uint32_t x = (uint32_t)ev[2] | ((uint32_t)(ev[3] & 0x0f) << 8);
+			uint32_t y = ((uint32_t)(ev[3] & 0xf0) >> 4) | ((uint32_t)ev[4] << 4);
+
+			if (id < FT5X06_CONTACTS && x <= panel_x + 16 && y <= panel_y + 16) {
+				if (x > panel_x) x = panel_x;
+				if (y > panel_y) y = panel_y;
+				stm_frame.active |= (1u << id);
+				stm_frame.x[id] = (uint16_t)x;
+				stm_frame.y[id] = (uint16_t)y;
+				changed = true;
+				seen.reports++;
+			}
+		} else if (ev[0] == 0x33) {
+			/* EVT_ID_LEAVE_POINT (0x33) */
+			uint32_t id = (ev[1] >> 4) & 0x0f;
+			if (id < FT5X06_CONTACTS) {
+				stm_frame.active &= ~(1u << id);
+				changed = true;
+				seen.reports++;
+			}
+		}
+		if (gpio_get(PIN_INT)) {
+			break;
+		}
+	}
+	if (changed) {
+		report(&stm_frame);
+	}
+	if (tick % (60 * 1000 / POLL_MS) == 0) {
+		say("ft5x06: STMFTS5 %u reports in %u looks (%u reads failed), %u positions; INT=%s\n",
+		    seen.reports, seen.looks, seen.reads_failed, seen.positions, gpio_get(PIN_INT) ? "high" : "low");
+	}
+	return true;
+}
+
 static bool
 identify(unsigned tries)
 {
+	if (ADDRESS == 0x49) {
+		return stmfts_identify(tries);
+	}
 	uint8_t high = 0, low = 0, mode = 0xff, firmware = 0;
 	const char *name;
 	bool acknowledged = false, identity = false, answered = false;
@@ -598,7 +722,7 @@ bring_up(void)
 		return NO_CHIP;
 	}
 	if (WIRED->analog_supply != NULL && !supply_on(WIRED->analog_supply, WIRED->analog_mv, &analog_supply_at)) {
-		return NO_CHIP;
+		say("ft5x06: analog supply %s failed via RPMh; continuing anyway\n", WIRED->analog_supply);
 	}
 	if (HAS_AVDD) {
 		gpio_output(PIN_AVDD, true, PULL_NONE, 2);
@@ -677,6 +801,9 @@ heard(uint64_t now)
 static bool
 poll_once(unsigned tick)
 {
+	if (ADDRESS == 0x49) {
+		return stmfts_poll_once(tick);
+	}
 	uint8_t status = 0, points[FT5X06_CONTACTS * FT5X06_SLOT_BYTES];
 	struct ft5x06_frame frame;
 	unsigned slots = 0;
