@@ -1,0 +1,62 @@
+/dts-v1/;
+
+// SDM845 live-verified from MIX 3 (perseus) /proc/iomem, perseus-live-fdt.dtb, and Linux sdm845 drivers
+/ {
+    name = "sdm845"; description = "Qualcomm Snapdragon 845";
+    clocks {
+        gcc = <0x00100000>;
+        gcc-disp-ahb-cbcr = <0x0b00c>;
+        dispcc = <0x0af00000>;
+        dispcc-mdss-gdscr = <0x3000>;
+        dispcc-mdss-ahb-cbcr = <0x2080>;
+    };
+    display {
+        dsi0 = <0x0ae94000>;
+    };
+    pins {
+        tlmm = <0x03900000>;
+    };
+    spmi {
+        core = <0x0c440000>;
+        cnfg = <0x0c40a000>;
+        observer = <0x0e600000>;
+        channels = <0x0c600000>;
+        ee = <0>;
+    };
+    rpmh {
+        cmd-db = <0x85fe0000>;
+        cmd-db-size = <0x20000>;
+        rsc = <0x179e0000>;
+        tcs-offset = <0xd00>;
+    };
+    adreno {
+        gpu = <0x05000000>;
+        gmu = <0x0506a000>;
+        gpucc = <0x05090000>;
+        cx-misc = <0x0509e000>;
+        rscc = <0x0508d000>;
+        smmu = <0x05040000>;
+        pdc = <0x0b280000>;
+        qfprom = <0x00780000>;
+    };
+    cpufreq {
+        block = "osm";
+        epss = <0x17d43000>;
+        epss-domain-size = <0x1400>;
+        domains = <0x17d43000 0x17d45800>;
+        domain-cores = <4 4>;
+    };
+    platform {
+        io-base = <0x00400000>;
+        io-size = <0x3fc00000>;
+        ufs = <0x01d84000>;
+        gic-dist = <0x17a00000>;
+        gic-redist = <0x17a60000>;
+        gic-redist-size = <0x100000>;
+        gic-redist-stride = <0x20000>;
+        cores = <8>;
+        core-shift = <8>;
+        small-cores = <0x0f>;
+        psci = "smc";
+    };
+};

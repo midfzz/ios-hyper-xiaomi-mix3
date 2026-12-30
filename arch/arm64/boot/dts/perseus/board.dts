@@ -1,0 +1,90 @@
+/dts-v1/;
+
+// Xiaomi Mi MIX 3 4G (perseus) — live-verified hardware config
+/ {
+	name = "perseus";
+	description = "Xiaomi Mi MIX 3 4G";
+	soc = "sdm845";
+
+	features = "buttons-pmic", "touch-ft5x06", "cpufreq-epss", "battery-uefi", "bluetooth-wcn-uart", "gpu-a660";
+
+	buttons {
+		pon = <0x008>;
+		pon-name = "PM8998 PON";
+		volume-up = <0x0c5>;
+		volume-up-name = "PM8998 GPIO6";
+	};
+
+	rtc {
+		peripheral = <0x060>;
+		name = "PM8998 RTC";
+	};
+
+	touch-i2c {
+		sda = <33>;
+		scl = <34>;
+		interrupt = <31>;
+		reset = <32>;
+		address = <0x49>;
+		contacts = <10>;
+		coordinates = <1080 2340>;
+		analog-supply = "ldoa28";
+		analog-millivolts = <3300>;
+	};
+
+	backlight {
+		type = "dcs";
+		panel-mode = "command";
+		min = <30>;
+		max = <2047>;
+		restore = <1200>;
+		bytes = <2>;
+		byte-order = "msb-first";
+	};
+
+	bluetooth {
+		serial-engine = <0x00898000>;
+		wrapper = <0x008c0000>;
+		clocks = <0x17004 0x17008 0x17750>;
+		clock-source = <0x17754>;
+		vote-register = <0x5200c>;
+		votes = <9 8 6 7 16>;
+		uart-pins = <45 46 47 48>;
+		uart-function = <1>;
+		uart-pulls = <0 1 0 0>;
+		enable-ppid = <0>;
+		sw-ctrl = <0>;
+		supplies = "smpa4", "ldoa7", "ldoa17", "ldoa25";
+		supply-mv = <1800 1800 1300 3300>;
+		rf-clock = "none";
+		firmware = "fw";
+		rampatch = "crbtfw21.tlv";
+		nvm = "crnv21.bin";
+	};
+
+	gpu {
+		model = "Adreno 630";
+		chip-id = <0x06030001>;
+		firmware = "fw-perseus";
+		gmem-kb = <1024>;
+		primitive-fifo = <0x00100000>;
+		hang-cycles = <0x3ffff>;
+		speed-fuse = <0x1e1>;
+		gaming-fuse = <0x1ed>;
+		highest-bank-bit = <15>;
+		gcc-debug-gpucc = <0x13c>;
+		speeds-khz = <257000 414000 520000 596000 710000>;
+		speed-levels = <64 128 256 320 416>;
+		default-speed = <3>;
+	};
+
+	loader {
+		fb-base = <0x9d400000>;
+	};
+
+	uefi {
+		fd-base = <0xce000000>;
+		fd-size = <0x00700000>;
+		header-version = <1>;
+	};
+};
