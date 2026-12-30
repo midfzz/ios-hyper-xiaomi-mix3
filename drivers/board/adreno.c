@@ -2839,8 +2839,8 @@ step_core_start(void)
 	if (hakios_board()->adreno.gpu == 0x05000000) {
 		put(&gpu, "rbbm_vbif_client_qos_cntl", GPU_WORD(0x0010), 0x3);
 		put(&gpu, "vbif_gate_off_wrreq_en", GPU_WORD(0x302a), 0x9);
-		put64(&gpu, "uche_gmem_range_min", GPU_WORD(0x0e0b), 0x100000ull);
-		put64(&gpu, "uche_gmem_range_max", GPU_WORD(0x0e0d), 0x1fffffull);
+		put64(&gpu, "uche_gmem_range_min", GPU_WORD(0x0e0b), 0x0ull);
+		put64(&gpu, "uche_gmem_range_max", GPU_WORD(0x0e0d), 0xfffffull);
 		put(&gpu, "cp_roq_thresholds_2", CP_ROQ_THRESHOLDS_2, 0x010000c0);
 		put(&gpu, "cp_roq_thresholds_1", CP_ROQ_THRESHOLDS_1, 0x8040362c);
 	} else {
@@ -3191,6 +3191,7 @@ core_bus_halt(bool for_good)
 		}
 		acknowledged &= (rd(gpu.base + RBBM_GBIF_HALT_ACK) & 1) != 0;
 	}
+	if (gbif.base == 0 || hakios_board()->adreno.gpu == 0x05000000) return true;
 	wr(gbif.base + GBIF_HALT, 1);
 	for (int i = 0; i < 10000 && !(rd(gbif.base + GBIF_HALT_ACK) & 1); i++) {
 		spin_us(10);
