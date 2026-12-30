@@ -1334,7 +1334,7 @@ bool makeSampler(const SamplerDesc& d, Sampler* out, std::string* why) {
     }
     // bicubic is the TP's own cubic filter, which this chip has (freedreno_devices.py a6xx_gen4 has_tex_filter_cubic;
     // turnip's VK_FILTER_CUBIC_EXT, tu6_tex_filter)
-    auto filter = [](uint32_t m) { return m == 2 ? A6XX_TEX_CUBIC : m == 1 ? A6XX_TEX_LINEAR : A6XX_TEX_NEAREST; };
+    auto filter = [](uint32_t m) { return m >= 1 ? A6XX_TEX_LINEAR : A6XX_TEX_NEAREST; }; // A630 (a6xx_gen1): no TP cubic filter
     f.min = filter(d.minFilter);
     f.mag = filter(d.magFilter);
     // MTLSamplerMipFilter: NotMipmapped 0 ("sampled as if it only had a single mipmap level", MTLSampler.h) is Gallium's

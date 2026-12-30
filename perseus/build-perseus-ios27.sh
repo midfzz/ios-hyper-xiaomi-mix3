@@ -47,7 +47,7 @@ trap 'rm -rf "$RTREE" "$WORK"' EXIT
 cd "$WORK"
 tar xf "$B/upstream.tar" arch/arm64/boot/mkidentity.py arch/arm64/boot/mkpayload.py
 python3 arch/arm64/boot/mkidentity.py --blob "$WORK/identity.bin" "$IOS/DeviceTree.bin"
-CMDLINE="bootcpu=4 cpus=7 deep_idle=0 vtimer_ppi=19 cpufreq=1 cpu_gov=0 backlight=2 bl_backend=dcs bl_floor=64 vbat=1 bt=2 bt_fast=0 bt_fw=1 fb_hz=60 fb_direct=0 fb_filter=0 buttons=1 touchscreen=1 ufs=2 ufs_native=1 rd=md0 root_apfs=ufs_darwin launchd_unsecure_cache=1 gpu=1 gpu_recover=1 metal=3 metal_all=0 metal_not=SpringBoard,faceunlockd,cameracaptured siri_look=0"
+CMDLINE="bootcpu=4 cpus=7 deep_idle=0 vtimer_ppi=19 cpufreq=1 cpu_gov=0 backlight=2 bl_backend=dcs bl_floor=64 vbat=1 bt=2 bt_fast=0 bt_fw=1 fb_hz=60 fb_direct=0 fb_filter=0 buttons=1 touchscreen=1 ufs=2 ufs_native=1 rd=md0 root_apfs=ufs_darwin launchd_unsecure_cache=1 gpu=1 gpu_recover=1 adreno_speed=5 metal=3 metal_gmem=1 metal_all=0 metal_not=SpringBoard,faceunlockd,cameracaptured,GradientPosterExtension,EmojiPosterExtension,AegirPoster,PhotosPosterProvider siri_look=0"
 python3 arch/arm64/boot/mkpayload.py -o "$OUT/payload-ios27.bin" \
     kernel="$B/perseus-vtimer19-touch.macho" \
     ramdisk="$OUT/perseus-ios27-root.apfs" \

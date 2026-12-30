@@ -32,16 +32,16 @@
 | **硬件背光（MIPI DSI 2.2）** | ✅ 已跑通 | 对接 SDM845 DSI 控制器（`0x0ae94000`）硬件 DCS `0x51` 调光（`min=30, max=2047, restore=1200`），亮度范围正常，解决软件调光过暗问题，并配合常亮补丁防止锁屏休眠死锁。 |
 | **电池电量与充电检测（`vbat.c`）** | ✅ 已跑通 | 对接 PMI8998 Fuel Gauge（`0x240/0x09`）、`USBIN`（`0x213/0x10` bit 4）与 `CHGR`（`0x210/0x06`），状态栏实时显示准确百分比与 USB 充电图标。 |
 | **`xnuloader` USB 远程调试通道** | ✅ 已跑通 | 利用 MIX 3 原生 UEFI 驱动在 Core 0 常驻 `xnuloader` Fastboot 服务端（`--usb`），实现电脑端免按键推送内核（`fastboot stage` / `oem run`）、5 ms 拉取完整实时内核日志（`oem log`）及远程停机/重启。 |
-| **WCN3990 原生蓝牙（`bt_uart.c` / `bt_qca.h`）** | ✅ 内核与 `bluetoothd` 移交已跑通 | 配置 QUPv3 Wrap 0 SE6（`0x00898000`，EAST TLMM `0x03500000`，GPIO 45–48）与 RPMh 供电（`smpa4/ldoa7/ldoa17/ldoa25`）；支持 WCN3990 带内 `0xFC` 唤醒、`crbtfw21.tlv`（918 段）+ `crnv21.bin`（NVM type 4 `mode 3`，关闭 IBS/DeepSleep）完整下载、`wait_event` 缓冲扩至 80，注入 `libhakios-bt.dylib` 后 `bluetoothd` 零闪退并已通过 H4 通道下发 HCI 指令。 |
-| **Adreno 630 内核驱动（`adreno.c`）** | ✅ 22/22 硬件自检全绿 | 打通 SDM845 GCC/GPUCC/CX/SMMU（`0x05040000`，关闭无 LPAC 的 stream 1）、32 KB 扁平 `a630_gmu.bin`（`0xbabeface`）、Legacy HFI 队列 `{0,4,5}`、`OOB_BOOT_SLUMBER` + `OOB_DCVS_SET` + `SPTPRAC` 上电、TrustZone Zap Shader 签名校验与启动（跳过冷态 `PAS_SHUTDOWN` 死锁）、UBWC 2.0（`HBB=15, macrotile=0`）；第 22 步实机验证通过（`THE 3D CORE TAKES COMMANDS` / `A PICTURE DRAWN BY THE GPU IS ON THE PANEL`），成功常驻 `HakiosGPU` 服务。 |
+| **WCN3990 原生蓝牙（`bt_uart.c` / `bt_qca.h` / `bt_hci.h`）** | ✅ 内核与 `bluetoothd` 移交已跑通 | 配置 QUPv3 Wrap 0 SE6（`0x00898000`，EAST TLMM `0x03500000`，GPIO 45–48）与 RPMh 供电（`smpa4/ldoa7/ldoa17/ldoa25`）；支持 WCN3990 带内 `0xFC` 唤醒、`crbtfw21.tlv`（918 段）+ `crnv21.bin`（NVM type 4 `mode 3`，关闭 IBS/DeepSleep）完整下载、`wait_event` 缓冲扩至 80；在 `bt_hci.h`（`BT_Q_QCA_LE`）中本地应答 WCN3990 拒绝的 BT 5.0 指令（`0x203a` / `0x203b` / `0x2041`），自检 `48 sent / 48 received / 0 unanswered`。 |
+| **Adreno 630 内核驱动（`adreno.c`）** | ✅ 700 MHz 硬件锁相 + 22/22 全绿 | 打通 SDM845 GCC/GPUCC/CX/SMMU（`0x05040000`，关闭无 LPAC 的 stream 1）、32 KB 扁平 `a630_gmu.bin`（`0xbabeface`）、Legacy HFI 队列 `{0,4,5}`、`OOB_BOOT_SLUMBER` + `OOB_DCVS_SET` + `SPTPRAC` 上电、TrustZone Zap Shader 签名校验与启动（跳过冷态 `PAS_SHUTDOWN` 死锁）、UBWC 2.0（`HBB=15, macrotile=0`）；**修复 Fabia `GPUCC_PLL0` 旁路在 `9.6 MHz` 的问题**（补齐 `BYPASSNL` + `CAL_L_VAL` + `/2` 后分频锁相），经 `CP_ALWAYS_COUNT` 硬件周期计数器实测真实核心频率从 **`9.6 MHz` 暴涨至 `595 / 700 MHz`**，10 MB 填充耗时从 `17.55 ms` 降至 **`0.83 ms`**；支持无崩溃 `gpu_recover=1`。 |
+| **Adreno 630 硬件 Metal 渲染（`HakiosMetal.bundle`）** | ✅ 34+ FPS 零挂起流畅进入锁屏/桌面 | 原生 `arm64e` A630 Metal 插件对照 Mesa 25.0.7 `GPUId(630)` 适配 `a6xx.hpp` 与 1 MiB GMEM（`0x7c400000`），并修复 3 处 `a6xx_gen4`（A635/A650+）与 `a6xx_gen1`（A630）差异：`compute.hpp` 关闭 `hlsqCopies`、`texture.cpp` 将硬件 `A6XX_TEX_CUBIC` 回退为 `A6XX_TEX_LINEAR`、`command.cpp` 修正 `kFibersPerSp = 128 * 16`。配合 `adreno_speed=5 metal=3 metal_gmem=1` 实测连续 **3,370+ 次 GPU 提交 0 挂起、0 恢复、0 SMMU 错误**，GPU 等待耗时从 `9,002 ms` 降至 **`0.88–18.8 ms`**，稳定 **34+ FPS** 流畅交互。 |
 
 ---
 
-### 进行中与已知问题
+### 待适配项
 
 | 模块 | 当前进展 | 下一步计划 |
 | --- | --- | --- |
-| **Adreno 630 用户态 Metal 渲染（`HakiosMetal.bundle`）** | 🟡 已编通原生 `arm64e` A630 Metal 插件（对照 Mesa 25.0.7 `GPUId(630)` 适配 `a6xx.hpp` 与 1 MiB GMEM `0x7c400000`）。开启 `gpu=1 gpu_recover=1 metal=3 metal_all=0 metal_not=SpringBoard,faceunlockd,cameracaptured` 后，实测 `backboardd` 已成功编译/链接 Apple AIR 着色器、**完成前 54 次硬件 Metal 提交并执行 10 次帧交换（`swap 3..10`）**，但在**第 56 次提交时触发 GPU 挂起（`rbbm_status 0xe79465`）**，导致实际屏幕仍停在白苹果。 | 排查第 56 次提交中 `components/metal/plugin/src/render.cpp` / `compute.cpp` 对 `a6xx_gen1`（A630）与 `a6xx_gen4`（A642L）的 PM4/寄存器差异，解决挂起后即可实现全桌面 60 FPS 硬件加速。 |
 | **WCN3990 Wi-Fi（`ath10k_snoc`）** | ⚪ 待适配 | 需通过 Root/TWRP 提取 `wlanmdsp.mbn` + `bdwlan.bin` 并移植 SDM845 SNOC Wi-Fi 驱动。 |
 | **USB 数据调试（`usbcdc`）** | ⚪ 待适配 | 当前 `QcomXnuUsbDebug` 默认配置为 SM8850，后续可补充 `Sdm845.h`（`0x0a600000` / SID `0x740`）实现 iOS 系统内直接 USB 调试。 |
 

@@ -128,8 +128,15 @@ bt_answer_here(const uint8_t *c, unsigned n, uint32_t quirks, uint8_t *event, un
 	if (op == 0x204a && (quirks & BT_Q_LEGACY_LE)) {
 		return bt_command_complete(event, room, op, 1, 0x10);   /* (sixteen, what one such controller said itself) */
 	}
-	if ((quirks & BT_Q_QCA_LE) && (op == 0x2007 || op == 0x2024 || op == 0x2031 || op == 0x2074 || op == 0x207d)) {
-		return bt_command_complete(event, room, op, op == 0x2007 ? 1 : 0, 0);  /* (0x2007: the power level, 0 dBm) */
+	if ((quirks & BT_Q_QCA_LE) && (op == 0x2007 || op == 0x2024 || op == 0x2031 || op == 0x2074 || op == 0x207d ||
+	    op == 0x203a || op == 0x203b || op == 0x2041)) {
+		if (op == 0x203a) {
+			return bt_command_complete(event, room, op, 2, 0x1f);   /* WCN3990: LE Read Max Adv Data Length = 31 */
+		}
+		if (op == 0x203b) {
+			return bt_command_complete(event, room, op, 1, 1);      /* WCN3990: LE Read Num Supported Adv Sets = 1 */
+		}
+		return bt_command_complete(event, room, op, op == 0x2007 ? 1 : 0, 0);  /* (0x2007: 0 dBm; 0x2041: Ext Scan Params) */
 	}
 	if ((op >> 10) != 0x3f || !(quirks & BT_Q_VENDOR)) {
 		return 0;

@@ -2352,6 +2352,12 @@ step_core_power(void)
 	bw.ddr_address[1] = rpmh_resource("MC0", NULL, NULL);
 	bw.ddr_address[2] = rpmh_resource("ACV", NULL, NULL);
 	bw.ddr_data[0][0] = bw.ddr_data[0][1] = bw.ddr_data[0][2] = 0x40000000;
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		bw.levels = 2;
+		bw.ddr_data[1][0] = 0x67ffdfff; /* SH0: high DDR BW */
+		bw.ddr_data[1][1] = 0x67ffdfff; /* MC0: high DDR BW */
+		bw.ddr_data[1][2] = 0x60000008; /* ACV: GPU active */
+	}
 	bw.cnoc_commands = 1;
 	bw.cnoc_wait = 1;
 	bw.cnoc_address[0] = rpmh_resource("CN0", NULL, NULL);
@@ -2416,7 +2422,7 @@ step_core_power(void)
 
 			put(&gmu, "dcvs_ack_option", 0x8ff0, 0);
 			put(&gmu, "dcvs_perf_setting", 0x8ff4, (3u << 28) | vote[2]);
-			put(&gmu, "dcvs_bw_setting", 0x8ff8, 0xff);
+			put(&gmu, "dcvs_bw_setting", 0x8ff8, 1);
 			ack = 0;
 			put(&gmu, "host2gmu_intr_set (dcvs)", GMU_HOST2GMU_INTR_SET, 1u << 23);
 			for (int i = 0; i < 5000 && !(ack & (1u << 31)); i++) {
@@ -2427,6 +2433,40 @@ step_core_power(void)
 			put(&gmu, "host2gmu_intr_set (clr dcvs)", GMU_HOST2GMU_INTR_SET, 1u << 31);
 			printf("adreno: %u: A630 dcvs ack=%#x ret=%#x gx_gdscr=%#x sptprac=%#x\n", step, ack,
 			    rd(gmu.base + 0x8ffc), rd(gpucc.base + GPUCC_GX_GDSCR), rd(gmu.base + GMU_SPTPRAC_PWR_CLK_STATUS));
+			printf("adreno: %u: A630 pll0[0..7]: %#x %#x %#x %#x %#x %#x %#x %#x\n", step, rd(gpucc.base+0x0), rd(gpucc.base+0x4), rd(gpucc.base+0x8), rd(gpucc.base+0xc), rd(gpucc.base+0x10), rd(gpucc.base+0x14), rd(gpucc.base+0x18), rd(gpucc.base+0x1c));
+			printf("adreno: %u: A630 pll0[8..15]: %#x %#x %#x %#x %#x %#x %#x %#x gfx3d=%#x/%#x/%#x\n", step, rd(gpucc.base+0x20), rd(gpucc.base+0x24), rd(gpucc.base+0x28), rd(gpucc.base+0x2c), rd(gpucc.base+0x30), rd(gpucc.base+0x34), rd(gpucc.base+0x38), rd(gpucc.base+0x3c), rd(gpucc.base+0x101c), rd(gpucc.base+0x1020), rd(gpucc.base+0x1098));
+			/* Fix A630 GPUCC_PLL0 stuck in bypass (9.6 MHz): full Fabia PLL0 lock sequence */
+			{
+				/* Fabia PLL0 output has /2 post-divider: freq = L * 19.2 / 2 MHz */
+				uint32_t target_l = (core_khz * 2) / 19200;
+				if (target_l < 26) target_l = 54; /* 518.4 MHz fallback */
+				if (target_l > 74) target_l = 74; /* 710.4 MHz max */
+				/* Clear OUTCTRL, put in STANDBY, deassert RESET_N/BYPASSNL cleanly */
+				wr(gpucc.base + 0x00, rd(gpucc.base + 0x00) & ~1u);
+				wr(gpucc.base + 0x2c, 0); /* PLL_OPMODE = STANDBY */
+				sleep_us(20);
+				wr(gpucc.base + 0x04, target_l); /* PLL_L_VAL */
+				wr(gpucc.base + 0x08, target_l); /* PLL_CAL_L_VAL */
+				wr(gpucc.base + 0x38, 0); /* PLL_FRAC_VAL */
+				/* Assert BYPASSNL (bit 1), wait 5us, assert RESET_N (bit 2), set OPMODE=RUN */
+				wr(gpucc.base + 0x00, (rd(gpucc.base + 0x00) & ~7u) | 2u);
+				sleep_us(10);
+				wr(gpucc.base + 0x00, rd(gpucc.base + 0x00) | 6u);
+				wr(gpucc.base + 0x2c, 1); /* PLL_OPMODE = RUN */
+				for (int i = 0; i < 500 && !(rd(gpucc.base + 0x00) & (1u << 31)); i++) {
+					sleep_us(10);
+				}
+				wr(gpucc.base + 0x00, rd(gpucc.base + 0x00) | 1u); /* OUTCTRL */
+				/* Trigger GFX3D RCG update (SRC=1 PLL0, DIV=1) */
+				wr(gpucc.base + 0x1020, 0x100);
+				wr(gpucc.base + 0x101c, rd(gpucc.base + 0x101c) | 1u);
+				for (int i = 0; i < 100 && (rd(gpucc.base + 0x101c) & 1u); i++) {
+					sleep_us(10);
+				}
+				printf("adreno: %u: A630 pll0 locked: target_l=%u mode=%#x l=%#x cal=%#x opmode=%#x status=%#x gfx3d=%#x/%#x\n",
+				    step, target_l, rd(gpucc.base + 0x00), rd(gpucc.base + 0x04), rd(gpucc.base + 0x08),
+				    rd(gpucc.base + 0x2c), rd(gpucc.base + 0x30), rd(gpucc.base + 0x101c), rd(gpucc.base + 0x1020));
+			}
 		}
 	} else if (!hfi_send("the table of speeds", HFI_PERF_TABLE, &perf.header, sizeof(perf) / 4) ||
 	    !hfi_send("the table of bus votes", HFI_BW_TABLE, &bw.header, sizeof(bw) / 4) ||
@@ -2619,6 +2659,7 @@ ring_run(const char *what)
 	printf("adreno: %u: about to have the 3D core %s: the ring up to word %u\n", step, what, ring_at);
 	snprintf(last_write, sizeof(last_write), "step %u had the 3D core %s", step, what);
 	hold(true);
+	uint64_t rr_t0 = mach_absolute_time();
 	ring_send();
 	for (int i = 0; i < 20000 && (taken != ring_at || (status & ~1u)); i++) {
 		sleep_us(100);
@@ -2626,7 +2667,8 @@ ring_run(const char *what)
 		status = rd(gpu.base + RBBM_STATUS);
 	}
 	if (taken == ring_at && !(status & ~1u) && rd(gpu.base + CP_HW_FAULT) == 0 && !space_faulted(&core_space)) {
-		printf("adreno: %u: the 3D core has done it (ring read up to %u, status %#x)\n", step, taken, status);
+		uint64_t rr_ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - rr_t0, &rr_ns);
+		printf("adreno: %u: the 3D core has done it (ring read up to %u, status %#x, %llu us)\n", step, taken, status, rr_ns / 1000);
 		return true;
 	}
 	printf("adreno: %u: the 3D core does not get through: ring read up to %u of %u, status %#x, interrupts %#x, "
@@ -2935,6 +2977,17 @@ step_core_start(void)
 		return false;
 	}
 	printf("adreno: %u: THE 3D CORE TAKES COMMANDS\n", step);
+	if (hakios_board()->adreno.gpu == 0x05000000) {
+		wr(gpu.base + GPU_WORD(0x08d0), 0);
+		uint32_t c0 = rd(gpu.base + GPU_WORD(0x0400));
+		uint64_t t0 = mach_absolute_time();
+		sleep_us(20000);
+		uint32_t c1 = rd(gpu.base + GPU_WORD(0x0400));
+		uint64_t t1 = mach_absolute_time(), ns = 0;
+		absolutetime_to_nanoseconds(t1 - t0, &ns);
+		printf("adreno: %u: REAL 3D CORE CLOCK = %llu MHz (cycles=%u in %llu us)\n",
+		    step, ns ? (uint64_t)(c1 - c0) * 1000 / ns : 0, c1 - c0, ns / 1000);
+	}
 	return true;
 }
 
@@ -3022,6 +3075,7 @@ ring_fill(uint32_t top, uint32_t bottom, uint32_t red, uint32_t green, uint32_t 
 static bool
 step_frame(void)
 {
+	uint64_t step_frame_t0 = mach_absolute_time();
 	const volatile uint8_t *pixel;
 
 	if (!cx_ready() || !core_runs) {
@@ -3077,6 +3131,7 @@ step_frame(void)
 		return false;
 	}
 	MiniIOMobileFramebufferShow((const uint8_t *)core_target.memory, TARGET_WIDTH, TARGET_HEIGHT, TARGET_ROW);
+	uint64_t step_frame_ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - step_frame_t0, &step_frame_ns); printf("adreno: %u: step_frame_us=%llu\n", step, step_frame_ns / 1000);
 	printf("adreno: %u: A PICTURE DRAWN BY THE GPU IS ON THE PANEL: orange, white, blue from the top\n", step);
 	return true;
 }
