@@ -40,10 +40,15 @@
 
 ### 待适配项
 
+完整硬件适配待办清单（含 CPU/GPU 流畅度优化、快充、温控、Wi-Fi、蓝牙、SIM 卡/基带、GPS、前后置相机、音频、传感器、震动与 USB）见 **[`TODO.md`](./TODO.md)**。
+
 | 模块 | 当前进展 | 下一步计划 |
 | --- | --- | --- |
-| **WCN3990 Wi-Fi（`ath10k_snoc`）** | ⚪ 待适配 | 需通过 Root/TWRP 提取 `wlanmdsp.mbn` + `bdwlan.bin` 并移植 SDM845 SNOC Wi-Fi 驱动。 |
-| **USB 数据调试（`usbcdc`）** | ⚪ 待适配 | 当前 `QcomXnuUsbDebug` 默认配置为 SM8850，后续可补充 `Sdm845.h`（`0x0a600000` / SID `0x740`）实现 iOS 系统内直接 USB 调试。 |
+| **GPU 60 FPS 与调度优化** | 🟡 当前 34+ FPS / 0 挂起 | 压缩显示复制耗时、优化 `SpringBoard`/Poster Metal 兼容、启用 8 核与动态调频。 |
+| **WCN3990 Wi-Fi（`ath10k_snoc`）** | ⚪ 待适配 | 提取 `wlanmdsp.mbn` + `bdwlan.*`，打通 MPSS/QRTR `WLFW` 与设置内热点扫描/连接。 |
+| **SIM 卡 / 基带与 GPS（MPSS）** | ⚪ 待适配 | 启动 SDM845 MPSS，打通 QMI `UIM`/`NAS`/`WDS` 与 `LOC` 真实硬件定位。 |
+| **前置 / 后置摄像头** | ⚪ 待适配 | 提取 `com.qti.sensormodule.*.bin`，适配 IMX363 / S5K3M3 / IMX576。 |
+| **电池快充 / 温控 / 音频 / USB** | ⚪ 待适配 | 详见 [`TODO.md`](./TODO.md)。 |
 
 ---
 
